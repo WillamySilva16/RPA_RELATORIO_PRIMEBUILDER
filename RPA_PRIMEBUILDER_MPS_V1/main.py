@@ -56,6 +56,19 @@ WORKSHEET_NAME = os.getenv("GOOGLE_WORKSHEET_NAME", "")
 
 UPSERT_KEY = os.getenv("UPSERT_KEY", "Código da OS")
 
+# O layout novo do PrimeBuilder (nov/2026) exporta algumas colunas com outro nome.
+# Sem isso, o upsert cria colunas novas no fim da aba (AK em diante) e as colunas
+# antigas (data, nome, telefone, recomenda, e-mail) ficam vazias. A aba MPS lê só
+# 'RPA - MPS'!A:AF, então os registros novos apareciam sem data.
+COLUNAS_RENOMEADAS = {
+    "Data/Hora de resposta do cliente": "Data/Hora de encerramento da OS",
+    "Nome do avaliador": "Nome (formulário)",
+    "Telefone do avaliador": "Telefone (formulário)",
+    "Recomenda RS": "RecomendaRS",
+    "Email do avaliador": "email (formulário)",
+    "chkMonitoramentoStatus": "chkMonitoramentoStatus (Variável)",
+}
+
 
 # ============================================================
 # LOG
@@ -1510,6 +1523,16 @@ def read_csv(csv_path):
         str(c).strip()
         for c in df.columns
     ]
+
+    # Nome novo -> nome antigo (só quando o CSV não trouxer também o antigo).
+    renomear = {
+        novo: antigo
+        for novo, antigo in COLUNAS_RENOMEADAS.items()
+        if novo in df.columns and antigo not in df.columns
+    }
+    if renomear:
+        df = df.rename(columns=renomear)
+        log(f"Colunas do layout novo renomeadas: {renomear}")
 
     log(
         f"Registros no CSV: {len(df)}"
