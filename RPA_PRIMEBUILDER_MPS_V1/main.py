@@ -27,7 +27,25 @@ BASE_DIR = Path(__file__).resolve().parent
 DOWNLOAD_DIR = BASE_DIR / "downloads"
 
 import pb_novo_layout as pbnl  # adaptações ao layout novo do PrimeBuilder
-MODELO_RELATORIO = "#4 - Pesquisa de Satisfação (Antigo)"
+MODELO_RELATORIO = "#4 - Pesquisa de Satisfação"
+
+# De-para: nome que vem do PrimeBuilder -> nome da coluna que já existe na aba.
+# O modelo foi alterado no portal (nov/2026) e algumas colunas mudaram de nome.
+# Sem isso, os dados novos iam para colunas novas no fim da aba.
+RENOMEAR_COLUNAS = {
+    "Nome do avaliador": "Nome (formulário)",
+    "Telefone do avaliador": "Telefone (formulário)",
+    "Recomenda RS": "RecomendaRS",
+    "Email do avaliador": "email (formulário)",
+    "chkMonitoramentoStatus": "chkMonitoramentoStatus (Variável)",
+}
+
+# Copia (mantém as duas colunas preenchidas). Usado quando não temos certeza
+# de que é exatamente o mesmo dado: a coluna nova continua sendo gravada e a
+# antiga deixa de ficar vazia.
+COPIAR_COLUNAS = {
+    "Data/Hora de resposta do cliente": "Data/Hora de encerramento da OS",
+}
 LOG_DIR = BASE_DIR / "logs"
 CREDENTIALS_FILE = BASE_DIR / "credentials" / "service-account.json"
 
@@ -55,19 +73,6 @@ SHEET_ID = os.getenv(
 WORKSHEET_NAME = os.getenv("GOOGLE_WORKSHEET_NAME", "")
 
 UPSERT_KEY = os.getenv("UPSERT_KEY", "Código da OS")
-
-# O layout novo do PrimeBuilder (nov/2026) exporta algumas colunas com outro nome.
-# Sem isso, o upsert cria colunas novas no fim da aba (AK em diante) e as colunas
-# antigas (data, nome, telefone, recomenda, e-mail) ficam vazias. A aba MPS lê só
-# 'RPA - MPS'!A:AF, então os registros novos apareciam sem data.
-COLUNAS_RENOMEADAS = {
-    "Data/Hora de resposta do cliente": "Data/Hora de encerramento da OS",
-    "Nome do avaliador": "Nome (formulário)",
-    "Telefone do avaliador": "Telefone (formulário)",
-    "Recomenda RS": "RecomendaRS",
-    "Email do avaliador": "email (formulário)",
-    "chkMonitoramentoStatus": "chkMonitoramentoStatus (Variável)",
-}
 
 
 # ============================================================
@@ -1524,16 +1529,6 @@ def read_csv(csv_path):
         for c in df.columns
     ]
 
-    # Nome novo -> nome antigo (só quando o CSV não trouxer também o antigo).
-    renomear = {
-        novo: antigo
-        for novo, antigo in COLUNAS_RENOMEADAS.items()
-        if novo in df.columns and antigo not in df.columns
-    }
-    if renomear:
-        df = df.rename(columns=renomear)
-        log(f"Colunas do layout novo renomeadas: {renomear}")
-
     log(
         f"Registros no CSV: {len(df)}"
     )
@@ -1939,11 +1934,10 @@ def upsert_sheet(df):
     # MAPEIA COLUNAS
     # --------------------------------------------------------
 
-    sheet_col_index = {
-        header: index
-        for index, header
-        in enumerate(sheet_headers)
-    }
+    # Se a aba tiver dois cabeçalhos iguais, grava sempre no PRIMEIRO.
+    sheet_col_index = {}
+    for index, header in enumerate(sheet_headers):
+        sheet_col_index.setdefault(header, index)
 
     csv_col_index = {
         header: index
@@ -2296,9 +2290,9 @@ def main():
         # Filtros e exportação: pedido direto ao site (layout de 24/11/2026).
         pbnl.fechar_popups(driver, log)
         antes_exportacao = pbnl.snapshot_exportacoes(driver, DOWNLOAD_DIR, log)
-        pbnl.exportar_via_api(driver, log, MODELO_RELATORIO, inicial, final)
+        export_id = pbnl.exportar_via_api(driver, log, MODELO_RELATORIO, inicial, final)
 
-        csv_path = pbnl.wait_for_export(driver, log, DOWNLOAD_DIR, MODELO_RELATORIO, antes_exportacao)
+        csv_path = pbnl.wait_for_export(driver, log, DOWNLOAD_DIR, MODELO_RELATORIO, antes_exportacao, export_id=export_id)
 
         if csv_path is None:
 
@@ -2314,6 +2308,19 @@ def main():
         df = read_csv(
             csv_path
         )
+
+        renomeadas = {
+            k: v for k, v in RENOMEAR_COLUNAS.items()
+            if k in df.columns and v not in df.columns
+        }
+        if renomeadas:
+            df = df.rename(columns=renomeadas)
+            log(f"Colunas renomeadas para o padrão da aba: {renomeadas}")
+
+        for origem, destino in COPIAR_COLUNAS.items():
+            if origem in df.columns and destino not in df.columns:
+                df[destino] = df[origem]
+                log(f"Coluna copiada: '{origem}' -> '{destino}'")
 
         # ----------------------------------------------------
         # UPSERT

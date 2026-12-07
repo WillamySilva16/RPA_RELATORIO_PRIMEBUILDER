@@ -239,6 +239,7 @@ for (const t of document.querySelectorAll('table')) {
             tipo: primeira(td[iTipo]),
             situacao: primeira(td[iSit]),
             linhas: num ? num[1].replace(/\./g, '') : lin,
+            baixar: ([...tr.querySelectorAll('a')].find(a => norm(a.innerText) === 'baixar') || {}).href || '',
         };
     });
 }
@@ -411,7 +412,7 @@ def _voltar_para_aba_principal(driver, aba_principal):
         pass
 
 
-def wait_for_export(driver, log, download_dir, model_name, antes, timeout=None):
+def wait_for_export(driver, log, download_dir, model_name, antes, timeout=None, export_id=None):
     """
     Espera o arquivo de duas formas ao mesmo tempo:
       - download direto (comportamento antigo);
@@ -472,15 +473,28 @@ def wait_for_export(driver, log, download_dir, model_name, antes, timeout=None):
         except Exception:
             linhas = []
 
-        minha = next(
-            (
-                l for l in linhas
-                if (l["pedida"], l["modelo"], l["tipo"]) not in antes
-                and _norm(l["modelo"]) == _norm(model_name)
-                and "coluna" in _norm(l["tipo"])
-            ),
-            None,
-        )
+        minha = None
+        # 1º: pelo número do pedido (link .../BaixarExportacao/<id>).
+        if export_id:
+            minha = next(
+                (l for l in linhas
+                 if l.get("baixar", "").rstrip("/").endswith(f"/{export_id}")),
+                None,
+            )
+        # 2º: linha nova do mesmo modelo (nome pode ter mudado um pouco).
+        if minha is None:
+            alvo = _norm(model_name)
+            minha = next(
+                (
+                    l for l in linhas
+                    if (l["pedida"], l["modelo"], l["tipo"]) not in antes
+                    and (_norm(l["modelo"]) == alvo
+                         or _norm(l["modelo"]).startswith(alvo)
+                         or alvo.startswith(_norm(l["modelo"])))
+                    and ("coluna" in _norm(l["tipo"]) or "por tarefa" in _norm(l["tipo"]))
+                ),
+                None,
+            )
 
         if minha is None:
             # A tabela pode não se atualizar sozinha. Recarrega de vez em quando
@@ -606,10 +620,18 @@ _JS_ID_LAYOUT = r"""
 const alvo = arguments[0];
 const norm = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '')
                     .toLowerCase().replace(/\s+/g, ' ').trim();
-for (const o of document.querySelectorAll('select option')) {
-    if (norm(o.text) === norm(alvo) && o.value) return o.value;
+const opts = [...document.querySelectorAll('select option')].filter(o => o.value);
+let o = opts.find(o => norm(o.text) === norm(alvo));
+// Aceita nome renomeado, ex.: "(Antigo)" removido ou acrescentado.
+if (!o) o = opts.find(o => norm(o.text).startsWith(norm(alvo)) || norm(alvo).startsWith(norm(o.text)));
+if (o) return o.value;
+// Dropdown customizado: itens com data-value / data-id.
+const itens = [...document.querySelectorAll('[data-value], [data-id], [role=option]')];
+for (const el of itens) {
+    const v = el.getAttribute('data-value') || el.getAttribute('data-id') || el.getAttribute('value');
+    if (v && /^\d+$/.test(v) && norm(el.textContent) === norm(alvo)) return v;
 }
-return null;
+return {opcoes: opts.slice(0, 60).map(o => o.value + ' = ' + o.text.trim())};
 """
 
 _JS_POST_FORM = r"""
@@ -644,10 +666,12 @@ def obter_id_layout(driver, model_name, log=print):
     fim = time.time() + 20
     while time.time() < fim:
         valor = driver.execute_script(_JS_ID_LAYOUT, model_name)
-        if valor:
+        if valor and not isinstance(valor, dict):
             log(f"IdLayout de '{model_name}': {valor}")
             return str(valor)
         time.sleep(1)
+    opcoes = (valor or {}).get("opcoes") if isinstance(valor, dict) else None
+    log(f"Modelos encontrados na página: {opcoes or 'nenhum <select> de modelo'}")
     raise NoSuchElementException(
         f"Não achei o IdLayout do modelo '{model_name}'. "
         "Coloque PRIME_ID_LAYOUT=<número> no .env deste robô."
@@ -706,11 +730,31 @@ def exportar_via_api(driver, log, model_name, inicio, fim,
         raise RuntimeError(
             "O pedido de exportação voltou uma página HTML (sessão expirada ou rota mudou)."
         )
+    export_id = None
+    try:
+        import json as _json
+        resposta = _json.loads(texto)
+    except Exception:
+        resposta = {}
+
+    # O site responde 200 mas com success=false quando quer confirmação
+    # (ex.: período maior que 31 dias) ou quando recusa o pedido.
+    if resposta.get("success") is False:
+        msg = resposta.get("message", texto[:300])
+        if resposta.get("confirmar"):
+            raise RuntimeError(
+                "O site pediu confirmação e a exportação NÃO foi feita: "
+                f"{msg} -> Rode de novo com no máximo 31 dias "
+                "(ex.: um mês de cada vez)."
+            )
+        raise RuntimeError(f"O site recusou o pedido de exportação: {msg}")
+
     log(f"Pedido de exportação aceito. Resposta do site: {texto[:300]}")
+    export_id = resposta.get("id")
 
     # Recarrega para a tabela 'Exportações' mostrar o pedido novo.
     time.sleep(2)
     driver.refresh()
     time.sleep(3)
     fechar_popups(driver, log)
-    return texto
+    return export_id

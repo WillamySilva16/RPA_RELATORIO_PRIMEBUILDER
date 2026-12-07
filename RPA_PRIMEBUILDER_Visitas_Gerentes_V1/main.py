@@ -1017,10 +1017,10 @@ def main():
         # Filtros e exportação: pedido direto ao site (layout de 24/11/2026).
         pbnl.fechar_popups(driver, log)
         antes_exportacao = pbnl.snapshot_exportacoes(driver, DOWNLOAD_DIR, log)
-        pbnl.exportar_via_api(driver, log, MODELO_RELATORIO, inicial, final)
+        export_id = pbnl.exportar_via_api(driver, log, MODELO_RELATORIO, inicial, final)
 
         # Relatórios de períodos longos podem demorar vários minutos.
-        csv_path = pbnl.wait_for_export(driver, log, DOWNLOAD_DIR, MODELO_RELATORIO, antes_exportacao, timeout=600)
+        csv_path = pbnl.wait_for_export(driver, log, DOWNLOAD_DIR, MODELO_RELATORIO, antes_exportacao, timeout=600, export_id=export_id)
         if csv_path is None:
             log("Nenhum registro no período. Planilha não foi alterada.", "SUCCESS")
             return
